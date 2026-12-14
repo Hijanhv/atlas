@@ -93,22 +93,30 @@ pub fn merge_features(features: &[Feature]) -> Vec<Feature> {
     assert!(!features.is_empty());
 
     let mut features = features.to_vec();
-    features.sort_unstable_by_key(|feature| feature.start);
+    features.sort_unstable_by_key(|feature| {
+        (
+            feature.reference_sequence_id,
+            feature.strand as u8,
+            feature.start,
+        )
+    });
 
     let mut merged_features = Vec::with_capacity(features.len());
     let mut current_feature = features[0].clone();
 
     for next_feature in features.iter().skip(1) {
-        if next_feature.start > current_feature.end {
-            merged_features.push(current_feature.clone());
-            current_feature.start = next_feature.start;
-            current_feature.end = next_feature.end;
+        if next_feature.reference_sequence_id != current_feature.reference_sequence_id
+            || next_feature.strand != current_feature.strand
+            || next_feature.start > current_feature.end
+        {
+            merged_features.push(current_feature);
+            current_feature = next_feature.clone();
         } else if current_feature.end < next_feature.end {
             current_feature.end = next_feature.end;
         }
     }
 
-    merged_features.push(current_feature.clone());
+    merged_features.push(current_feature);
 
     merged_features
 }
@@ -187,6 +195,60 @@ sq0	.	exon	13	21	.	-	.	ID=3.0;gene_name=r2
         .collect();
 
         assert_eq!(actual, expected);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_calculate_feature_lengths() -> Result<(), Box<dyn std::error::Error>> {
+        fn t(
+            segments: &[(usize, usize, usize, Strand)],
+            expected: usize,
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let segments = segments
+                .iter()
+                .map(|&(reference_sequence_id, start, end, strand)| {
+                    Ok(Feature::new(
+                        reference_sequence_id,
+                        Position::try_from(start)?,
+                        Position::try_from(end)?,
+                        strand,
+                    ))
+                })
+                .collect::<Result<_, noodles::core::position::TryFromIntError>>()?;
+
+            let name = String::from("f0");
+            let features = [(name.clone(), segments)].into_iter().collect();
+
+            assert_eq!(calculate_feature_lengths(&features, &[name])?, [expected]);
+
+            Ok(())
+        }
+
+        use Strand::{Forward, Reverse};
+
+        // overlapping
+        t(&[(0, 1, 100, Forward), (0, 51, 150, Forward)], 150)?;
+        // adjacent
+        t(&[(0, 1, 100, Forward), (0, 101, 200, Forward)], 200)?;
+        // disjoint
+        t(&[(0, 1, 100, Forward), (0, 201, 300, Forward)], 200)?;
+
+        // different reference sequences
+        t(&[(0, 1, 100, Forward), (1, 1, 100, Forward)], 200)?;
+        // different strands
+        t(&[(0, 1, 100, Forward), (0, 1, 100, Reverse)], 200)?;
+
+        // interleaved partitions
+        t(
+            &[
+                (1, 1, 100, Forward),
+                (0, 26, 125, Forward),
+                (1, 51, 150, Forward),
+                (0, 1, 100, Forward),
+            ],
+            275,
+        )?;
 
         Ok(())
     }
